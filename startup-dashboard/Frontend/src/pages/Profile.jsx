@@ -65,13 +65,7 @@ const FormRow = ({ children }) => (
 );
 
 // --- PHONE COUNTRY CODES ---
-const PHONE_COUNTRIES = [
-  { name: "India", code: "+91", maxLength: 10 },
-  { name: "United States", code: "+1", maxLength: 10 },
-  { name: "United Kingdom", code: "+44", maxLength: 10 },
-  { name: "Australia", code: "+61", maxLength: 9 },
-  { name: "Canada", code: "+1", maxLength: 10 },
-];
+
 
 const initialFormState = {
   firstName: "",
@@ -147,6 +141,37 @@ const initialAddress = {
 };
 
 function App() {
+  const [phoneCountries, setPhoneCountries] = useState([]);
+  const [loadingPhoneCodes, setLoadingPhoneCodes] = useState(false);
+
+  useEffect(() => {
+    const fetchPhoneCountries = async () => {
+      setLoadingPhoneCodes(true);
+      try {
+        const res = await axios.get(
+          "https://restcountries.com/v3.1/all?fields=name,cca2,idd,flags"
+        );
+
+        const formatted = res.data
+          .filter(c => c.idd?.root && c.idd?.suffixes)
+          .map(c => ({
+            name: c.name.common,
+            dialCode: c.idd.root + c.idd.suffixes[0],
+            flag: c.flags?.png
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        setPhoneCountries(formatted);
+
+      } catch (error) {
+        console.error("Phone country fetch error:", error);
+      } finally {
+        setLoadingPhoneCodes(false);
+      }
+    };
+
+    fetchPhoneCountries();
+  }, []);
   // --- DATE CALCULATIONS ---
   const today = new Date().toISOString().split("T")[0];
   const [isEditMode, setIsEditMode] = useState(false);
@@ -216,7 +241,8 @@ function App() {
     setFormData(initialFormState);
     setErrors({});
     setIsEditMode(false);
-    setIsEditable(true);
+    setIsEditable(false);
+    setOriginalData(null);
   };
 
   const handleCancelEdit = () => {
@@ -226,10 +252,6 @@ function App() {
     setErrors({});
     setIsEditable(false);
   };
-
-  // --- API: FETCH COUNTRY LIST ON LOAD ---
-
-  // --- API: FETCH COMPANY DETAILS VIA PERSONAL EMAIL ---
   useEffect(() => {
     const storedEmail = localStorage.getItem("userEmail");
 
@@ -254,8 +276,9 @@ function App() {
         );
 
         const data = response.data;
-        setIsEditMode(true); // record exists
-        setIsEditable(false); // initially view-only
+        setIsEditMode(true);   // record exists
+        setIsEditable(false);  // initially view-only
+        setOriginalData(data); // save original so Cancel Edit works
 
         setFormData((prev) => ({
           ...prev,
@@ -287,50 +310,51 @@ function App() {
           companyWebsite: data.companyWebsite || "",
           numberOfBranches: data.numberOfBranches || "1",
 
-         
+          // Address
+          // ✅ Address (CORRECT) - Handle both branchAddresses array and individual fields
           branchAddresses:
             data.branchAddresses && data.branchAddresses.length > 0
               ? data.branchAddresses.map((addr, index) => ({
-                  fullAddress: addr.fullAddress || "",
-                  country: addr.country || "",
-                  state: addr.state || "",
-                  district: addr.district || "",
-                  city: addr.city || "",
-                  area: addr.area || "",
-                  pinCode: addr.pinCode || "",
-                  isPrimary: addr.isPrimary ?? index === 0,
-                }))
+                fullAddress: addr.fullAddress || "",
+                country: addr.country || "",
+                state: addr.state || "",
+                district: addr.district || "",
+                city: addr.city || "",
+                area: addr.area || "",
+                pinCode: addr.pinCode || "",
+                isPrimary: addr.isPrimary ?? index === 0,
+              }))
               : data.country ||
-                  data.state ||
-                  data.district ||
-                  data.city ||
-                  data.area ||
-                  data.pinCode ||
-                  data.address
+                data.state ||
+                data.district ||
+                data.city ||
+                data.area ||
+                data.pinCode ||
+                data.address
                 ? [
-                    {
-                      fullAddress: data.address || "",
-                      country: data.country || "",
-                      state: data.state || "",
-                      district: data.district || "",
-                      city: data.city || "",
-                      area: data.area || "",
-                      pinCode: data.pinCode || "",
-                      isPrimary: true,
-                    },
-                  ]
+                  {
+                    fullAddress: data.address || "",
+                    country: data.country || "",
+                    state: data.state || "",
+                    district: data.district || "",
+                    city: data.city || "",
+                    area: data.area || "",
+                    pinCode: data.pinCode || "",
+                    isPrimary: true,
+                  },
+                ]
                 : [
-                    {
-                      fullAddress: "",
-                      country: "",
-                      state: "",
-                      district: "",
-                      city: "",
-                      area: "",
-                      pinCode: "",
-                      isPrimary: true,
-                    },
-                  ],
+                  {
+                    fullAddress: "",
+                    country: "",
+                    state: "",
+                    district: "",
+                    city: "",
+                    area: "",
+                    pinCode: "",
+                    isPrimary: true,
+                  },
+                ],
 
           // Team
           currentTeamSize: data.currentTeamSize || "",
@@ -371,13 +395,14 @@ function App() {
 
         setErrors((prev) => ({ ...prev, email: "" }));
       } catch (error) {
-        setErrors((prev) => ({
-          ...prev,
-          email:
-            error.response?.status === 404
-              ? "No application found for this email"
-              : "Server error while fetching data",
-        }));
+        if (error.response?.status === 404) {
+          // Email not found — new user, allow fresh submission
+          setIsEditMode(false);
+          setIsEditable(false);
+          setErrors((prev) => ({ ...prev, email: "" }));
+        } else {
+          setErrors((prev) => ({ ...prev, email: "Failed to check email." }));
+        }
       } finally {
         setIsLoading((prev) => ({ ...prev, email: false }));
       }
@@ -597,21 +622,24 @@ function App() {
   // --- LOGIC: INPUT CHANGE HANDLER ---
   const handleInputChange = (field) => (event) => {
     const value = event.target.value;
+
+    // Prevent negative values
     if (
-      [
-        "currentTeamSize",
-        "maleCount",
-        "femaleCount",
-        "numberOfBranches",
-      ].includes(field)
+      ["currentTeamSize", "maleCount", "femaleCount", "numberOfBranches"]
+        .includes(field) &&
+      value !== "" &&
+      Number(value) < 0
     ) {
-      if (value !== "" && Number(value) < 0) return;
+      return;
     }
+
     setFormData((prev) => {
       const updated = { ...prev, [field]: value };
+
       const teamSize = Number(updated.currentTeamSize || 0);
       const male = Number(updated.maleCount || 0);
       const female = Number(updated.femaleCount || 0);
+
       if (teamSize > 0 && male + female !== teamSize) {
         setErrors((prevErr) => ({
           ...prevErr,
@@ -625,20 +653,19 @@ function App() {
           femaleCount: "",
         }));
       }
+
       return updated;
     });
-    if (errors[field]) setErrors((prevErr) => ({ ...prevErr, [field]: "" }));
+
+    // Clear field error if user fixes it
+    if (errors[field]) {
+      setErrors((prevErr) => ({
+        ...prevErr,
+        [field]: "",
+      }));
+    }
   };
 
-  const handlePhoneCountryChange = (e) => {
-    const selected = PHONE_COUNTRIES.find((c) => c.name === e.target.value);
-    setFormData((prev) => ({
-      ...prev,
-      phoneCountry: selected.name,
-      phoneCode: selected.code,
-      phone: "",
-    }));
-  };
 
   const validateForm = () => {
     let tempErrors = {};
@@ -722,21 +749,26 @@ function App() {
     setErrors(tempErrors);
     return isValid;
   };
-const handleSubmit = async () => {
+  const handleSubmit = async () => {
     if (!validateForm()) {
-      alert("Please correct errors before submitting.");
+      // Scroll to the first red field so user knows what to fix
+      setTimeout(() => {
+        const firstError = document.querySelector(".Mui-error");
+        if (firstError) {
+          firstError.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }, 100);
+      alert("Please fill in all required fields highlighted in red.");
       return;
     }
 
     try {
-      // FIX: Send phone and code separately. Do NOT combine them.
       const payload = {
         ...formData,
-        // Ensure numbers are integers for the backend
-        currentTeamSize: parseInt(formData.currentTeamSize) || 0,
+        currentTeamSize:  parseInt(formData.currentTeamSize)  || 0,
         numberOfBranches: parseInt(formData.numberOfBranches) || 1,
-        maleCount: parseInt(formData.maleCount) || 0,
-        femaleCount: parseInt(formData.femaleCount) || 0,
+        maleCount:        parseInt(formData.maleCount)        || 0,
+        femaleCount:      parseInt(formData.femaleCount)      || 0,
       };
 
       const response = isEditMode
@@ -745,19 +777,18 @@ const handleSubmit = async () => {
 
       if (response.status === 200 || response.status === 201) {
         localStorage.setItem("userEmail", formData.email);
-
         alert(isEditMode ? "Updated successfully!" : "Submitted successfully!");
-        
-        // RELOAD THE PAGE to see changes
-        window.location.reload(); 
+        window.location.reload();
       }
     } catch (error) {
       console.error(error);
-      alert("Server error. Please try again.");
+      if (error.response?.status === 400) {
+        alert("A profile with this email already exists. Use the Edit button to update.");
+      } else {
+        alert("Server error. Please make sure your backend is running on port 8000.");
+      }
     }
   };
-
-  
 
   return (
     <ThemeProvider theme={theme}>
@@ -1237,11 +1268,13 @@ const handleSubmit = async () => {
                 onChange={(e) => {
                   const val = e.target.value;
                   handleInputChange("email")(e);
-                  if (val && !EMAIL_REGEX.test(val))
+
+                  if (val && !EMAIL_REGEX.test(val)) {
                     setErrors((prev) => ({
                       ...prev,
                       email: "Enter a valid email address",
                     }));
+                  }
                 }}
                 error={!!errors.email}
                 helperText={errors.email}
@@ -1269,13 +1302,29 @@ const handleSubmit = async () => {
                       <Select
                         value={formData.phoneCountry}
                         disabled={isEditMode && !isEditable}
-                        onChange={handlePhoneCountryChange}
+                        onChange={(e) => {
+                          const selected = phoneCountries.find(
+                            (c) => c.name === e.target.value
+                          );
+
+                          if (selected) {
+                            setFormData((prev) => ({
+                              ...prev,
+                              phoneCountry: selected.name,
+                              phoneCode: selected.dialCode,
+                              phone: "",
+                            }));
+                          }
+                        }}
                         variant="standard"
                         disableUnderline
                       >
-                        {PHONE_COUNTRIES.map((c) => (
+                        {phoneCountries.map((c) => (
                           <MenuItem key={c.name} value={c.name}>
-                            {c.code}
+                            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                              <img src={c.flag} width="20" height="15" alt={c.name} />
+                              {c.dialCode}
+                            </Box>
                           </MenuItem>
                         ))}
                       </Select>
@@ -1387,11 +1436,13 @@ const handleSubmit = async () => {
                 onChange={(e) => {
                   const val = e.target.value;
                   handleInputChange("founderEmail")(e);
-                  if (val && !EMAIL_REGEX.test(val))
+
+                  if (val && !EMAIL_REGEX.test(val)) {
                     setErrors((prev) => ({
                       ...prev,
-                      founderEmail: "Enter a valid email",
+                      founderEmail: "Enter a valid email address",
                     }));
+                  }
                 }}
                 error={!!errors.founderEmail}
                 helperText={errors.founderEmail}
@@ -1420,22 +1471,28 @@ const handleSubmit = async () => {
                         value={formData.founderPhoneCountry}
                         disabled={isEditMode && !isEditable}
                         onChange={(e) => {
-                          const sel = PHONE_COUNTRIES.find(
-                            (c) => c.name === e.target.value,
+                          const selected = phoneCountries.find(
+                            (c) => c.name === e.target.value
                           );
-                          setFormData((p) => ({
-                            ...p,
-                            founderPhoneCountry: sel.name,
-                            founderPhoneCode: sel.code,
-                            founderPhone: "",
-                          }));
+
+                          if (selected) {
+                            setFormData((prev) => ({
+                              ...prev,
+                              founderPhoneCountry: selected.name,
+                              founderPhoneCode: selected.dialCode,
+                              founderPhone: "",
+                            }));
+                          }
                         }}
                         variant="standard"
                         disableUnderline
                       >
-                        {PHONE_COUNTRIES.map((c) => (
+                        {phoneCountries.map((c) => (
                           <MenuItem key={c.name} value={c.name}>
-                            {c.code}
+                            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                              <img src={c.flag} width="20" height="15" alt={c.name} />
+                              {c.dialCode}
+                            </Box>
                           </MenuItem>
                         ))}
                       </Select>
@@ -1689,13 +1746,11 @@ const handleSubmit = async () => {
                             disabled={isEditMode && !isEditable}
                             onChange={(e) => {
                               const checked = e.target.checked;
-                              setFormData((prev) => ({
-                                ...prev,
+                              setFormData((p) => ({
+                                ...p,
                                 trainingType: checked
-                                  ? [...prev.trainingType, option]
-                                  : prev.trainingType.filter(
-                                      (v) => v !== option,
-                                    ),
+                                  ? [...p.trainingType, option]
+                                  : p.trainingType.filter((t) => t !== option),
                               }));
                             }}
                           />
@@ -1924,7 +1979,7 @@ const handleSubmit = async () => {
             onClick={handleSubmit}
             disabled={isEditMode && !isEditable}
           >
-            {isEditMode ? "Update" : "Submit"}
+            {isEditMode ? "Update" : "Add Details"}
           </Button>
         </Box>
       </Container>

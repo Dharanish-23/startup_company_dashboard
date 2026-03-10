@@ -4,10 +4,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI()
 
-# define allowed origins
 origins = [
     "http://localhost:3000",
-    "http://localhost:5173",  # <--- ADD THIS (Vite's default port)
+    "http://localhost:5173",
 ]
 
 app.add_middleware(
@@ -18,10 +17,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Include routes with the /api prefix
-app.include_router(router, prefix="/api", tags=["Project API"])
+app.include_router(router, prefix="/api", tags=["Startup API"])
 
-# Fixes the "GET / 404 Not Found" error
 @app.get("/")
 def home():
     return {"message": "Server is running correctly!"}
